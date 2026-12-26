@@ -1,0 +1,30 @@
+/target/
+*.exe
+*.zip
+*.pdb
+*.log
+*.tmp
+*.pem
+*.key
+*.pfx
+*.p12
+.env
+.env.*
+__pycache__/
+*.pyc
+.vs/
+.idea/
+
+# Local WebView2 data, settings and exported diagnostic traces
+WebView2/
+*.WebView2/
+bookmarks.dat
+bookmarks.txt
+view.txt
+privacy.dat
+Cookies
+Cookies-journal
+Login Data
+Local State
+netlog*.json
+baseline.json

@@ -1,0 +1,65 @@
+GameCinema 0.4.1 / 2026-12-27 • Выдержки из отдельных запусков
+Проверка EXE, изолированный запуск и повторная сборка
+Release 0.4.1, clean folder verified, exit: 0
+NetLog events: 583
+Starts: {'TCP_CONNECT': 2, 'SSL_CONNECT': 2, 'UDP_CONNECT': 12, 'QUIC_SESSION': 0, 'URL_REQUEST_START_JOB': 2}
+Request host counts (no paths, headers or query strings): {'config.edge.skype.com': 2}
+
+Release + archive SHA-256: 46c900c357ffe5d1523385eac5e61e3f7daa06c5a63369010f6c357d369ea388
+Rebuild SHA-256: 6ed7d2e34b662c11afb49b861eba9d163f9d48949962711187249d290db46ef4
+Identical sections: ['.text', '.data', '.pdata', '.rsrc', '.reloc']
+Different bytes: 24
+Outside PE timestamps and RSDS GUID: 0
+
+DWM и первый запуск теста воспроизведения
+DWM output 1: 44cc44
+Cover: ffffff, thumbnail: 44cc44
+DWM output 2: 3333ee
+test check::source ... ok
+test check::desktop ... ok
+test check::source ... ok
+test check::playback ... ok
+thread 'browser::tests::webview_playback' (28508) panicked at src\browser.rs:2032:13:
+assertion `left == right` failed
+  left: 0xb80d22
+ right: 0x46f0a30
+test browser::tests::webview_playback ... FAILED
+
+WebView2, повторная сетевая проверка и отдельный повтор теста воспроизведения
+
+running 1 test
+WebView2 159.0.4402.78
+IsReputationCheckingRequired=true (requested, not effective OS status)
+camera [(COREWEBVIEW2_PERMISSION_KIND(2), COREWEBVIEW2_PERMISSION_STATE(2), false)], result="NotAllowedError", expected=true
+microphone [(COREWEBVIEW2_PERMISSION_KIND(1), COREWEBVIEW2_PERMISSION_STATE(2), false)], result="NotAllowedError", expected=true
+geolocation [(COREWEBVIEW2_PERMISSION_KIND(3), COREWEBVIEW2_PERMISSION_STATE(2), false)], result="error:1", expected=true
+notifications [(COREWEBVIEW2_PERMISSION_KIND(4), COREWEBVIEW2_PERMISSION_STATE(2), false)], result="denied", expected=true
+clipboard [(COREWEBVIEW2_PERMISSION_KIND(6), COREWEBVIEW2_PERMISSION_STATE(2), false)], result="NotAllowedError", expected=true
+default-geo [(COREWEBVIEW2_PERMISSION_KIND(3), COREWEBVIEW2_PERMISSION_STATE(0), false)], result="error:1", expected=true
+Cancelled by app: download=true external=true certificate=true
+test browser::audit::runtime_events ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 3.08s
+
+
+running 1 test
+WebView2 159.0.4402.78
+IsReputationCheckingRequired=true (requested, not effective OS status)
+test browser::audit::clean_start ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 11.26s
+
+NetLog events: 570
+Starts: {'TCP_CONNECT': 2, 'SSL_CONNECT': 2, 'UDP_CONNECT': 11, 'QUIC_SESSION': 0, 'URL_REQUEST_START_JOB': 2}
+Request host counts (no paths, headers or query strings): {'config.edge.skype.com': 2}
+
+running 1 test
+video [320,180,false]
+player [true,320,180,false,"visible"]
+green 45b91e
+red 2c28e2
+Seek to 12.500 / 25.000, dragging=false
+Seek to 19.303 / 25.000, dragging=true
+test browser::tests::webview_playback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 13.51s
