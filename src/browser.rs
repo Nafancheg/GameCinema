@@ -66,6 +66,20 @@ fn environment(path: PathBuf) -> Res<ICoreWebView2Environment> {
         .ok_or_else(|| err("WebView2 environment"))
 }
 
+fn player_script(p: Policy) -> String {
+    let level = if p.attenuate {
+        format!("{}/100", p.ad_percent)
+    } else {
+        "null".to_owned()
+    };
+    format!("{}({level})", include_str!("player.js").trim_end())
+}
+fn rutube_page(url: &str) -> bool {
+    url.starts_with("https://rutube.ru/") || url.starts_with("https://www.rutube.ru/")
+}
+const START_PROMOS: &str = include_str!("rutube.js");
+const STOP_PROMOS: &str = "window[Symbol.for('GameCinema.rutubePromos')]?.()";
+
 struct Tab {
     controller: ICoreWebView2Controller,
     web: ICoreWebView2,
@@ -185,21 +199,7 @@ impl Tab {
             credentials.SetIsGeneralAutofillEnabled(false)?;
             s.cast::<ICoreWebView2Settings8>()?
                 .SetIsReputationCheckingRequired(true)?;
-            // A playlist can advance in the same document, even outside the overlay.
-            let target = web.clone();
-            AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
-                Box::new(move |handler| {
-                    let js = wide(include_str!("rutube.js"));
-                    Ok(
-                        target
-                            .AddScriptToExecuteOnDocumentCreated(PCWSTR(js.as_ptr()), &handler)?,
-                    )
-                }),
-                Box::new(|status, _| {
-                    status?;
-                    Ok(())
-                }),
-            )?;
+            let promos = policy.clone();
             let mut token = 0;
             let permissions = policy.clone();
             web.add_PermissionRequested(
@@ -325,8 +325,17 @@ impl Tab {
                 &mut token,
             )?;
             web.add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                &NavigationCompletedEventHandler::create(Box::new(move |sender, _| {
                     send(h, UPDATE, 0);
+                    if promos.get().close_promos
+                        && let Some(view) = sender
+                    {
+                        let mut url = PWSTR::null();
+                        view.Source(&mut url)?;
+                        if rutube_page(&CoTaskMemPWSTR::from(url).to_string()) {
+                            view.ExecuteScript(PCWSTR(wide(START_PROMOS).as_ptr()), None)?;
+                        }
+                    }
                     Ok(())
                 })),
                 &mut token,
@@ -689,6 +698,21 @@ impl Browser {
         } else {
             self.tab().protect(new)?;
             self.policy.set(new);
+            if old.close_promos != new.close_promos {
+                let js = if new.close_promos {
+                    START_PROMOS
+                } else {
+                    STOP_PROMOS
+                };
+                for tab in &self.tabs {
+                    if rutube_page(&tab.get(false)) && tab.script(js).is_err() {
+                        // A document that cannot acknowledge revocation must not keep an observer.
+                        unsafe {
+                            tab.web.Reload()?;
+                        }
+                    }
+                }
+            }
             if new.no_popups {
                 self.pop.borrow_mut().clear();
             }
@@ -835,7 +859,7 @@ impl Browser {
         Ok(())
     }
     pub fn enter(&mut self, overlay: HWND) -> Res<()> {
-        let result = self.tab().script(include_str!("player.js"))?;
+        let result = self.tab().script(&player_script(self.policy.get()))?;
         let ratio = result.parse::<i32>().unwrap_or_default();
         if !(10..=20000).contains(&ratio) {
             return Err(err(
@@ -906,8 +930,11 @@ impl Browser {
         .iter()
         .any(|base| url.starts_with(base))
     }
+    pub fn auto_skip_enabled(&self) -> bool {
+        self.policy.get().auto_skip && self.supports_ad_skip()
+    }
     pub fn skip_ad(&self, manual: bool) -> bool {
-        if self.ratio == 0 || self.hidden {
+        if self.ratio == 0 || self.hidden || (!manual && !self.policy.get().auto_skip) {
             return false;
         }
         if !self.supports_ad_skip() && !(cfg!(test) && self.tab().get(false) == "about:blank") {
@@ -1029,6 +1056,14 @@ mod audit;
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn ads_for_test() -> Policy {
+        Policy {
+            auto_skip: true,
+            attenuate: true,
+            close_promos: true,
+            ..Policy::default()
+        }
+    }
     pub(super) fn pump(ms: u64) {
         unsafe {
             let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
@@ -1103,6 +1138,7 @@ mod tests {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
             let mut b =
                 Browser::new(std::env::current_dir().unwrap().join("target/test-vk-ads")).unwrap();
+            b.policy.set(ads_for_test());
             b.tab()
                 .web
                 .cast::<ICoreWebView2_8>()
@@ -1369,6 +1405,7 @@ mod tests {
                     .join("target/test-rutube-playlist-b"),
             )
             .unwrap();
+            b.policy.set(ads_for_test());
             b.tab()
                 .web
                 .cast::<ICoreWebView2_8>()
@@ -1466,6 +1503,7 @@ mod tests {
                     .join("target/test-rutube-ads"),
             )
             .unwrap();
+            b.policy.set(ads_for_test());
             b.tab()
                 .web
                 .cast::<ICoreWebView2_8>()
@@ -1682,6 +1720,7 @@ mod tests {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
             let mut b =
                 Browser::new(std::env::current_dir().unwrap().join("target/test-youtube")).unwrap();
+            b.policy.set(ads_for_test());
             b.tab()
                 .web
                 .cast::<ICoreWebView2_8>()
@@ -1803,6 +1842,7 @@ mod tests {
                     .join("target/test-youtube-ad-level"),
             )
             .unwrap();
+            b.policy.set(ads_for_test());
             b.tab()
                 .web
                 .cast::<ICoreWebView2_8>()
@@ -2095,10 +2135,49 @@ mod tests {
             // Simulate the YouTube origin only inside this local fixture.
             let browser = app.browser.as_ref().unwrap();
             assert!(!browser.media(STATUS).unwrap().ad);
+            let default_player = format!(
+                "((location)=>{})({{protocol:'https:',hostname:'www.youtube.com'}})",
+                player_script(Policy::default())
+            );
             let test_player = format!(
                 "((location)=>{})({{protocol:'https:',hostname:'www.youtube.com'}})",
-                include_str!("player.js")
+                player_script(ads_for_test())
             );
+            browser.policy.set(Policy::default());
+            browser.tab().script(&default_player).unwrap();
+            browser
+                .tab()
+                .script("skip.disabled=false;clip.volume=0.4")
+                .unwrap();
+            assert!(browser.media(STATUS).unwrap().ad);
+            assert!(!browser.skip_ad(false));
+            pump(550);
+            assert_eq!(
+                browser.tab().script("[clicks,clip.volume]").unwrap(),
+                "[0,0.4]"
+            );
+            assert!(browser.skip_ad(true));
+            pump(130);
+            assert_eq!(browser.tab().script("clicks").unwrap(), "1");
+            browser.tab().script("clicks=0;skip.hidden=false;skip.disabled=true;movie_player.classList.add('ad-showing')").unwrap();
+            for (percent, expected) in [(0, "0"), (50, "0.2"), (100, "0.4")] {
+                let p = Policy {
+                    attenuate: true,
+                    ad_percent: percent,
+                    ..Policy::default()
+                };
+                let script = format!(
+                    "((location)=>{})({{protocol:'https:',hostname:'www.youtube.com'}})",
+                    player_script(p)
+                );
+                browser.tab().script(&script).unwrap();
+                assert!(browser.media(STATUS).unwrap().ad);
+                assert_eq!(browser.tab().script("clip.volume").unwrap(), expected);
+                browser.tab().script(RESTORE).unwrap();
+                assert_eq!(browser.tab().script("clip.volume").unwrap(), "0.4");
+            }
+            browser.tab().script("clip.volume=1").unwrap();
+            browser.policy.set(ads_for_test());
             browser.tab().script(&test_player).unwrap();
             let ad = browser.media(STATUS).unwrap();
             assert!(ad.ad && !ad.can_skip && ad.position.is_none());
@@ -2757,6 +2836,10 @@ mod tests {
                 strict: false,
                 forget_history: true,
                 no_popups: true,
+                auto_skip: true,
+                attenuate: true,
+                close_promos: true,
+                ad_percent: 37,
                 ..ordinary
             };
             pump(400);

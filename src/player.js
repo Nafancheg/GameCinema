@@ -1,4 +1,4 @@
-(() => {
+((adLevel = null) => {
   const name = Symbol.for("GameCinema.player");
   window[name]?.close?.();
   const mainPlayer = "#movie_player video.html5-main-video";
@@ -65,7 +65,6 @@
   const adState=new MutationObserver(checkAd);
   const adControls=new MutationObserver(scheduleSkip);
   // Keep the user's setting for the entire ad break, not per creative.
-  const adLevel=0.15;
   let sound=null, resumeTimer=0;
   function applyLevel(v) {
     const level=sound.volume*adLevel;
@@ -73,6 +72,7 @@
     if (v.muted!==sound.muted) v.muted=sound.muted;
   }
   function quietAd() {
+    if (adLevel === null) return;
     if (resumeTimer) {clearTimeout(resumeTimer);resumeTimer=0;}
     if (!sound) {
       // VK and RUTUBE use a separate ad element, sometimes at full volume.
@@ -512,4 +512,4 @@
     return [flags,progress,start,end];
   }};
   return Math.round(1000*initial.videoWidth/initial.videoHeight);
-})()
+})

@@ -163,7 +163,7 @@ impl App {
                 } else if !drag::enable(self.panel, self.window) {
                     self.locked = true;
                 }
-                if !browser.hidden && browser.supports_ad_skip() {
+                if !browser.hidden && browser.auto_skip_enabled() {
                     SetTimer(self.panel, AD_TIMER, 500, None);
                 } else {
                     KillTimer(self.panel, AD_TIMER);

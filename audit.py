@@ -65,9 +65,13 @@ def release_start(folder, log):
     import hashlib
     from ctypes import wintypes
     binary = ROOT / "GameCinema.exe"
-    expected = "46c900c357ffe5d1523385eac5e61e3f7daa06c5a63369010f6c357d369ea388"
-    if hashlib.sha256(binary.read_bytes()).hexdigest() != expected:
-        raise RuntimeError("Not the checked 0.4.1 release")
+    versions = {
+        "46c900c357ffe5d1523385eac5e61e3f7daa06c5a63369010f6c357d369ea388": "0.4.1",
+        "08b5798d6c6548f118c224ac7404263d1d032ab7614575adeb46b74ef1ab6935": "0.4.2",
+    }
+    version = versions.get(hashlib.sha256(binary.read_bytes()).hexdigest())
+    if not version:
+        raise RuntimeError("Not a checked GameCinema release")
     ui = ctypes.WinDLL("user32")
     ui.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
     ui.FindWindowW.restype = wintypes.HWND
@@ -90,7 +94,7 @@ def release_start(folder, log):
                 ui.PostMessageW(window, 0x10, 0, 0)
                 break
         child.wait(timeout=12)
-    print("Release 0.4.1, clean folder verified, exit:", child.returncode)
+    print(f"Release {version}, clean folder verified, exit:", child.returncode)
 
 
 def baseline(tmp, release=False):

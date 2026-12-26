@@ -1,6 +1,8 @@
 (() => {
   if (window !== top || !["https://rutube.ru","https://www.rutube.ru"].includes(location.origin)) return;
 
+  const key=Symbol.for("GameCinema.rutubePromos");
+  if (window[key]) return;
   // RUTUBE can replace the episode without replacing the document. Look only
   // at inserted controls, not at every timer tick or every image on the page.
   const action='button,a,[role="button"]';
@@ -67,9 +69,22 @@
       if (node.matches(closeIcon)) node.closest(dialog)?.querySelectorAll(ctaSelector).forEach(queue);
     }
   });
-  document.addEventListener("load",e=>{
+  function loaded(e) {
     if (e.target instanceof HTMLImageElement && location.pathname.startsWith("/video/"))
       e.target.closest(dialog)?.querySelectorAll(ctaSelector).forEach(queue);
-  },true);
+  }
+  function stop() {
+    observer.disconnect();
+    document.removeEventListener("load",loaded,true);
+    window.removeEventListener("pagehide",stop);
+    if(frame) cancelAnimationFrame(frame);
+    pending.clear();
+    delete window[key];
+  }
+  window[key]=stop;
+  window.addEventListener("pagehide",stop);
+  document.addEventListener("load",loaded,true);
   observer.observe(document,{subtree:true,childList:true});
+  if(location.pathname.startsWith("/video/")) document.querySelectorAll(dialog).forEach(
+    box=>box.querySelectorAll(ctaSelector).forEach(queue));
 })()

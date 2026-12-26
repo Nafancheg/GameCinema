@@ -95,6 +95,42 @@ fn fixture(b: &Browser) {
 }
 
 #[test]
+#[ignore = "Local synthetic promo controls, no external sites"]
+fn promo_switch() {
+    isolated(|b| {
+        fixture(b);
+        assert!(!b.policy.get().close_promos);
+        let t = b.tab();
+        let start = format!(
+            "((location)=>{})({{origin:'https://rutube.ru',pathname:'/video/test/'}})",
+            START_PROMOS.trim_end()
+        );
+        t.script(r#"window.count=0;window.card=()=>{
+            const box=document.createElement('section');
+            box.setAttribute('role','dialog');
+            box.style.cssText='position:fixed;inset:0 auto auto 0;width:360px;background:white';
+            box.innerHTML='<button aria-label="Закрыть" style="position:absolute;top:8px;right:8px;width:32px;height:32px">×</button>'+
+                '<picture style="display:block;width:100%;height:180px;background:#222"></picture>'+
+                '<h2>Премьера</h2><button style="width:92%;height:36px">Смотреть</button>';
+            box.firstChild.onclick=()=>{count++;box.remove()};
+            document.body.append(box);
+        };card()"#).unwrap();
+        pump(200);
+        assert_eq!(t.script("count").unwrap(), "0");
+        t.script(&start).unwrap();
+        pump(250);
+        assert_eq!(t.script("count").unwrap(), "1");
+        t.script("card()").unwrap();
+        pump(250);
+        assert_eq!(t.script("count").unwrap(), "2");
+        t.script(STOP_PROMOS).unwrap();
+        t.script("card()").unwrap();
+        pump(250);
+        assert_eq!(t.script("count").unwrap(), "2");
+    });
+}
+
+#[test]
 #[ignore = "Local synthetic media state"]
 fn media_contract() {
     isolated(|b| {
@@ -108,7 +144,7 @@ fn media_contract() {
         "#,
         )
         .unwrap();
-        assert_eq!(t.script(include_str!("../player.js")).unwrap(), "1778");
+        assert_eq!(t.script(&player_script(Policy::default())).unwrap(), "1778");
         let s = b.media(STATUS).unwrap();
         assert_eq!(s.volume, 40);
         assert_eq!(s.position, Some(0.5));
