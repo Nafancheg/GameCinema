@@ -2,6 +2,7 @@
 name = "gamecinema"
 version = "0.4.1"
 edition = "2024"
+license = "MIT"
 
 [[bin]]
 name = "GameCinema"
