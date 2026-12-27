@@ -80,10 +80,14 @@ fn rutube_page(url: &str) -> bool {
 const START_PROMOS: &str = include_str!("rutube.js");
 const STOP_PROMOS: &str = "window[Symbol.for('GameCinema.rutubePromos')]?.()";
 
+mod tabs;
+use tabs::{Slot, TabState};
+
 struct Tab {
     controller: ICoreWebView2Controller,
     web: ICoreWebView2,
     local_page: Rc<RefCell<String>>,
+    state: Rc<TabState>,
 }
 impl Drop for Tab {
     fn drop(&mut self) {
@@ -188,6 +192,7 @@ impl Tab {
                 controller,
                 web: web.clone(),
                 local_page: Rc::default(),
+                state: Rc::default(),
             };
             tab.protect(policy.get())?;
             let s = web.Settings()?;
@@ -252,12 +257,14 @@ impl Tab {
                     &mut token,
                 )?;
             let local_page = tab.local_page.clone();
+            let state = tab.state.clone();
             web.add_NavigationStarting(
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(a) = args {
                         let mut p = PWSTR::null();
                         a.Uri(&mut p)?;
                         let uri = CoTaskMemPWSTR::from(p).to_string();
+                        state.idle.set(None);
                         if !site(&uri) && uri != "about:blank" && uri != *local_page.borrow() {
                             a.SetCancel(true)?;
                             send(h, UPDATE, 0);
@@ -299,8 +306,10 @@ impl Tab {
                     &mut token,
                 )?;
             }
+            let state = tab.state.clone();
             web.add_SourceChanged(
                 &SourceChangedEventHandler::create(Box::new(move |_, _| {
+                    state.idle.set(None);
                     send(h, UPDATE, 0);
                     Ok(())
                 })),
@@ -324,17 +333,38 @@ impl Tab {
                 })),
                 &mut token,
             )?;
+            let state = tab.state.clone();
             web.add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |sender, _| {
+                &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
                     send(h, UPDATE, 0);
+                    // Rebuild the original start -> site history so Back still works.
+                    if let Some(page) = state.restore.take()
+                        && let (Some(view), Some(args)) = (sender.as_ref(), args)
+                    {
+                        let mut ok = windows::core::BOOL::default();
+                        args.IsSuccess(&mut ok)?;
+                        let mut url = PWSTR::null();
+                        view.Source(&mut url)?;
+                        let uri = CoTaskMemPWSTR::from(url).to_string();
+                        if ok.as_bool() && uri == "about:blank" {
+                            view.Navigate(PCWSTR(wide(page.url).as_ptr()))?;
+                            return Ok(());
+                        }
+                    }
                     if promos.get().close_promos
-                        && let Some(view) = sender
+                        && let Some(view) = sender.as_ref()
                     {
                         let mut url = PWSTR::null();
                         view.Source(&mut url)?;
                         if rutube_page(&CoTaskMemPWSTR::from(url).to_string()) {
                             view.ExecuteScript(PCWSTR(wide(START_PROMOS).as_ptr()), None)?;
                         }
+                    }
+                    // A late navigation may wake a hidden WebView on its own.
+                    if state.background.get()
+                        && let Some(view) = sender
+                    {
+                        Tab::suspend(&view);
                     }
                     Ok(())
                 })),
@@ -382,6 +412,7 @@ impl Tab {
         Ok(())
     }
     fn navigate(&self, s: &str) -> Res<()> {
+        self.state.restore.set(None);
         unsafe {
             if s.is_empty() {
                 self.local(include_str!("home.html"))?;
@@ -424,21 +455,12 @@ impl Tab {
         }
         Ok(())
     }
-    fn pause(&self) {
-        let _ = self.script(
-            r#"(() => {
-            document.querySelectorAll('video,audio').forEach(v=>v.pause());
-            for(const e of document.querySelectorAll('vk-video-player, vk-video-player *'))
-                e.shadowRoot?.querySelectorAll('video,audio').forEach(v=>v.pause());
-        })()"#,
-        );
-    }
 }
 
 pub struct Browser {
     pub hwnd: HWND,
     env: ICoreWebView2Environment,
-    tabs: Vec<Tab>,
+    tabs: Vec<Slot>,
     index: usize,
     pop: Rc<RefCell<Vec<String>>>,
     folder: PathBuf,
@@ -454,6 +476,8 @@ impl Drop for Browser {
         self.tabs.clear();
         unsafe {
             DestroyWindow(self.hwnd);
+            #[cfg(test)]
+            UnregisterClassW(bar::CLASS, GetModuleHandleW(null()));
         }
     }
 }
@@ -493,40 +517,21 @@ impl Browser {
         b.add("")?;
         Ok(b)
     }
-    fn tab(&self) -> &Tab {
-        &self.tabs[self.index]
-    }
-    fn add(&mut self, s: &str) -> Res<()> {
-        if self.tabs.len() >= 12 {
-            return Err(err("Открыто 12 вкладок. Закройте одну из них."));
-        }
-        let tab = Tab::new(&self.env, self.hwnd, self.pop.clone(), self.policy.clone())?;
-        tab.navigate(s)?;
-        self.tabs.push(tab);
-        self.switch(self.tabs.len() - 1)
-    }
-    fn switch(&mut self, i: usize) -> Res<()> {
-        if i != self.index && self.index < self.tabs.len() {
-            self.tab().pause();
-            unsafe {
-                self.tab().controller.SetIsVisible(false)?;
-            }
-        }
-        self.index = i;
-        self.last_url.clear();
-        bar::set(self.hwnd, ADDRESS, "");
-        self.resize()?;
-        self.refresh();
-        Ok(())
-    }
     fn resize(&self) -> Res<()> {
         unsafe {
             if self.ratio == 0 && !self.capturing {
-                let show = IsIconic(self.hwnd) == 0;
+                let tab = self.tab();
+                let minimized = IsIconic(self.hwnd) != 0;
+                let sleep = minimized && tab.can_sleep_minimized();
+                // The user can restore the window during the asynchronous check.
+                let show = !minimized || IsIconic(self.hwnd) == 0;
                 if show {
-                    self.tab().bounds(self.hwnd, bar::height(self.hwnd))?;
+                    tab.bounds(self.hwnd, bar::height(self.hwnd))?;
                 }
-                self.tab().controller.SetIsVisible(show)?;
+                tab.controller.SetIsVisible(show)?;
+                if sleep && !show {
+                    Tab::suspend(&tab.web);
+                }
             }
         }
         Ok(())
@@ -654,7 +659,7 @@ impl Browser {
     fn reset(&mut self, policy: Rc<Cell<Policy>>) -> Res<()> {
         let fresh = Tab::new(&self.env, self.hwnd, self.pop.clone(), policy.clone())?;
         fresh.navigate("")?;
-        self.tabs = vec![fresh];
+        self.tabs = vec![Slot::Live(fresh)];
         self.index = 0;
         self.pop.borrow_mut().clear();
         self.policy = policy;
@@ -704,15 +709,28 @@ impl Browser {
                 } else {
                     STOP_PROMOS
                 };
-                for tab in &self.tabs {
-                    if rutube_page(&tab.get(false)) && tab.script(js).is_err() {
+                for (i, slot) in self.tabs.iter().enumerate() {
+                    let Slot::Live(tab) = slot else { continue };
+                    if !rutube_page(&tab.get(false)) {
+                        continue;
+                    }
+                    if i != self.index {
+                        unsafe {
+                            tab.web.cast::<ICoreWebView2_3>()?.Resume()?;
+                        }
+                    }
+                    if tab.script(js).is_err() {
                         // A document that cannot acknowledge revocation must not keep an observer.
                         unsafe {
                             tab.web.Reload()?;
                         }
                     }
+                    if i != self.index {
+                        Tab::suspend(&tab.web);
+                    }
                 }
             }
+            self.trim_tabs();
             if new.no_popups {
                 self.pop.borrow_mut().clear();
             }
@@ -771,6 +789,10 @@ impl Browser {
             if id == RESIZE {
                 return self.resize();
             }
+            if id == TRIM_TABS {
+                self.trim_tabs();
+                return Ok(());
+            }
             if id == UPDATE || id == NAVIGATED {
                 self.refresh();
                 if self.ratio > 0 && id == NAVIGATED && value == self.tab().web.as_raw() as isize {
@@ -810,14 +832,9 @@ impl Browser {
                         .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
                 }
                 NEW => self.add("")?,
-                CLOSE_TAB if self.tabs.len() > 1 => {
-                    self.tabs.remove(self.index);
-                    let i = self.index.min(self.tabs.len() - 1);
-                    self.index = usize::MAX;
-                    self.switch(i)?;
-                }
+                CLOSE_TAB if self.tabs.len() > 1 => self.close_current()?,
                 TABS => {
-                    let titles = self.tabs.iter().map(|t| t.get(true)).collect::<Vec<_>>();
+                    let titles = self.tabs.iter().map(Slot::title).collect::<Vec<_>>();
                     let i = self.menu(TABS, &titles);
                     if i > 0 {
                         self.switch(i - 1)?;
@@ -851,8 +868,8 @@ impl Browser {
     }
     pub fn capture(&mut self) -> Res<()> {
         self.tab().pause();
+        self.tab().sleep()?;
         unsafe {
-            self.tab().controller.SetIsVisible(false)?;
             ShowWindow(self.hwnd, SW_HIDE);
         }
         self.capturing = true;
@@ -886,6 +903,7 @@ impl Browser {
         }
         self.ratio = 0;
         self.hidden = false;
+        self.tab().state.background.set(false);
         self.capturing = false;
         self.resize()?;
         if !cfg!(test) {
@@ -897,7 +915,8 @@ impl Browser {
         unsafe {
             if self.hidden {
                 ShowWindow(h, SW_HIDE);
-                return true;
+                // Hiding the overlay stops drawing. Keep the page running for audio.
+                return self.tab().controller.SetIsVisible(false).is_ok();
             }
             if overlay::place(
                 h,
@@ -1385,7 +1404,8 @@ mod tests {
             ));
             b.add("").unwrap();
             pump(400);
-            assert!(check(&b.tabs[0], "return v.paused"));
+            b.switch(0).unwrap();
+            assert!(check(b.tab(), "return v.paused"));
             DestroyWindow(w);
             drop(b);
             CoUninitialize();
@@ -2465,10 +2485,18 @@ mod tests {
             assert_eq!(GetForegroundWindow(), before_popup);
             quick::simulate_leave();
             assert_eq!(GetForegroundWindow(), before_popup);
+            let controller = app.browser.as_ref().unwrap().tab().controller.clone();
+            let mut visible = windows::core::BOOL::default();
             app.action(TOGGLE);
             assert_eq!(IsWindowVisible(w), 0);
+            controller.IsVisible(&mut visible).unwrap();
+            assert!(!visible.as_bool());
             app.action(TOGGLE);
             assert_ne!(IsWindowVisible(w), 0);
+            controller.IsVisible(&mut visible).unwrap();
+            assert!(visible.as_bool());
+            drop(controller);
+            assert_eq!(GetForegroundWindow(), before_popup);
             assert!(drag::handle(WM_RBUTTONDOWN, p));
             assert!(drag::handle(WM_RBUTTONUP, p));
             app.quick_actions();

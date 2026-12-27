@@ -22,6 +22,7 @@ pub const QUIT: usize = 115;
 pub const LEAVE: usize = 117;
 pub const NAVIGATED: usize = 118;
 pub const PRIVACY: usize = 119;
+pub const TRIM_TABS: usize = 120;
 const BUTTONS: &[(usize, &str)] = &[
     (TABS, "Вкладки  ▾"),
     (NEW, "+"),
@@ -240,6 +241,10 @@ pub unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
                 return 1;
             }
             WM_COMMAND if w >> 16 == 0 && w != ADDRESS => send(h, w & 65535, 0),
+            WM_TIMER if w == TRIM_TABS => {
+                KillTimer(h, TRIM_TABS);
+                send(h, TRIM_TABS, 0);
+            }
             WM_CLOSE => send(h, QUIT, 0),
             WM_DESTROY => {
                 let font = GetWindowLongPtrW(h, GWLP_USERDATA);

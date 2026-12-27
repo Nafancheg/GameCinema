@@ -7,8 +7,12 @@ use windows_sys::Win32::{
     UI::Controls::{
         CheckDlgButton, CheckRadioButton, DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
         InitCommonControlsEx, IsDlgButtonChecked, TBM_SETPAGESIZE, TBM_SETPOS, TBM_SETRANGEMAX,
+        TBM_SETRANGEMIN,
     },
 };
+
+pub const MAX_TABS: u8 = 12;
+const APPLY: isize = 1 << 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Policy {
@@ -21,6 +25,7 @@ pub struct Policy {
     pub attenuate: bool,
     pub close_promos: bool,
     pub ad_percent: u8,
+    pub tab_limit: u8,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -34,6 +39,7 @@ impl Default for Policy {
             attenuate: false,
             close_promos: false,
             ad_percent: 15,
+            tab_limit: MAX_TABS,
         }
     }
 }
@@ -69,6 +75,11 @@ impl Policy {
                     ad_percent: *level,
                     ..Self::parse(*n)
                 }),
+                [3, n, level, limit @ 1..=MAX_TABS] if *level <= 100 => Ok(Self {
+                    ad_percent: *level,
+                    tab_limit: *limit,
+                    ..Self::parse(*n)
+                }),
                 _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -76,10 +87,13 @@ impl Policy {
         }
     }
     pub fn save(self, folder: &Path) -> io::Result<()> {
-        replace(
-            &folder.join("privacy.dat"),
-            &[2, self.bits(), self.ad_percent],
-        )
+        let path = folder.join("privacy.dat");
+        if self.tab_limit == MAX_TABS {
+            // Keep the 0.4.2 format if the optional limit is off.
+            replace(&path, &[2, self.bits(), self.ad_percent])
+        } else {
+            replace(&path, &[3, self.bits(), self.ad_percent, self.tab_limit])
+        }
     }
 }
 fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -208,6 +222,24 @@ fn update_slider(h: HWND) {
         bar::set(h, 306, &format!("{} %", slider(h)));
     }
 }
+fn tab_limit(h: HWND) -> u8 {
+    unsafe { SendDlgItemMessageW(h, 224, WM_USER, 0, 0).clamp(1, MAX_TABS as isize) as u8 }
+}
+fn update_limit(h: HWND) {
+    let n = tab_limit(h);
+    let value = if n == MAX_TABS {
+        format!("Все ({n})")
+    } else {
+        format!("{n} из {MAX_TABS}")
+    };
+    bar::set(h, 308, &value);
+    let explanation = if n == MAX_TABS {
+        "Фоновые вкладки засыпают. При возврате страница остаётся открытой."
+    } else {
+        "Выгружаются только главные страницы без действий. Вкладки с видео могут остаться сверх лимита."
+    };
+    bar::set(h, 319, explanation);
+}
 fn init_controls() -> io::Result<()> {
     let c = INITCOMMONCONTROLSEX {
         dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -219,7 +251,14 @@ fn init_controls() -> io::Result<()> {
     Ok(())
 }
 fn pack(p: Policy) -> isize {
-    (p.bits() as isize) | ((p.ad_percent as isize) << 8)
+    p.bits() as isize | ((p.ad_percent as isize) << 8) | ((p.tab_limit as isize) << 16)
+}
+fn unpack(n: isize) -> Policy {
+    Policy {
+        tab_limit: (n >> 16) as u8,
+        ad_percent: (n >> 8) as u8,
+        ..Policy::parse(n as u8)
+    }
 }
 fn read_dialog(h: HWND) -> Policy {
     unsafe {
@@ -229,6 +268,7 @@ fn read_dialog(h: HWND) -> Policy {
         }
         Policy {
             ad_percent: slider(h) as u8,
+            tab_limit: tab_limit(h),
             ..Policy::parse(bits as u8)
         }
     }
@@ -246,10 +286,7 @@ pub fn dialog(owner: HWND, current: Policy) -> io::Result<Choice> {
     };
     Ok(match choice {
         -1 => return Err(io::Error::last_os_error()),
-        0x10000..=0x164ff => Choice::Apply(Policy {
-            ad_percent: (choice >> 8) as u8,
-            ..Policy::parse(choice as u8)
-        }),
+        n if n & APPLY != 0 => Choice::Apply(unpack(n & !APPLY)),
         220 => Choice::Erase(Clear::History),
         221 => Choice::Erase(Clear::Sites),
         222 => Choice::Erase(Clear::Profile),
@@ -269,7 +306,13 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 }
                 SendDlgItemMessageW(h, 219, TBM_SETRANGEMAX, 0, 100);
                 SendDlgItemMessageW(h, 219, TBM_SETPAGESIZE, 0, 5);
-                SendDlgItemMessageW(h, 219, TBM_SETPOS, 1, (l >> 8) & 255);
+                let current = unpack(l);
+                SendDlgItemMessageW(h, 219, TBM_SETPOS, 1, current.ad_percent.into());
+                SendDlgItemMessageW(h, 224, TBM_SETRANGEMIN, 0, 1);
+                SendDlgItemMessageW(h, 224, TBM_SETRANGEMAX, 0, MAX_TABS.into());
+                SendDlgItemMessageW(h, 224, TBM_SETPAGESIZE, 0, 1);
+                SendDlgItemMessageW(h, 224, TBM_SETPOS, 1, current.tab_limit.into());
+                update_limit(h);
                 update_slider(h);
                 bar::set(
                     h,
@@ -288,8 +331,8 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 SetTextColor(
                     dc,
                     match id {
-                        301..=304 | 306 => 0xc6f66c,
-                        311..=318 => 0xcebfbb,
+                        301..=304 | 306..=308 => 0xc6f66c,
+                        311..=319 => 0xcebfbb,
                         _ => 0xfff8f6,
                     },
                 );
@@ -305,13 +348,17 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 update_slider(h);
                 return 1;
             }
+            WM_HSCROLL if l as HWND == GetDlgItem(h, 224) => {
+                update_limit(h);
+                return 1;
+            }
             WM_COMMAND if w == 217 => {
                 update_slider(h);
                 return 1;
             }
             WM_COMMAND if w >> 16 == 0 => {
                 let action = match w & 65535 {
-                    1 => 0x10000 | pack(read_dialog(h)),
+                    1 => APPLY | pack(read_dialog(h)),
                     2 => 0,
                     id @ 220..=223 => id as isize,
                     _ => return 0,
@@ -373,12 +420,30 @@ mod tests {
                     }
                 );
             }
+            assert_eq!(bar::text(GetDlgItem(h, 308)), "Все (12)");
+            for limit in 1..=MAX_TABS {
+                SendDlgItemMessageW(h, 224, TBM_SETPOS, 1, limit.into());
+                SendMessageW(h, WM_HSCROLL, 0, GetDlgItem(h, 224) as isize);
+                let current = read_dialog(h);
+                assert_eq!(current.tab_limit, limit);
+                assert_eq!(unpack(pack(current)), current);
+                assert_eq!(current.ad_percent, 100);
+                assert_eq!(
+                    bar::text(GetDlgItem(h, 308)),
+                    if limit == MAX_TABS {
+                        "Все (12)".into()
+                    } else {
+                        format!("{limit} из 12")
+                    }
+                );
+            }
             let size = bar::bounds(h);
             for id in [
-                210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 1, 2,
+                210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 307,
+                308, 319, 1, 2,
             ] {
                 let c = GetDlgItem(h, id);
-                assert!(!c.is_null() && (id == 219 || !bar::text(c).is_empty()));
+                assert!(!c.is_null() && (matches!(id, 219 | 224) || !bar::text(c).is_empty()));
                 let mut rc = RECT::default();
                 GetWindowRect(c, &mut rc);
                 MapWindowPoints(null_mut(), h, (&mut rc as *mut RECT).cast(), 2);
@@ -411,14 +476,36 @@ mod tests {
             assert!(!legacy.auto_skip && !legacy.attenuate && !legacy.close_promos);
         }
         for bits in 0..=255 {
+            fs::write(folder.join("privacy.dat"), [2, bits, 47]).unwrap();
+            let legacy = Policy::load(&folder).unwrap();
+            assert_eq!(
+                legacy,
+                Policy {
+                    ad_percent: 47,
+                    ..Policy::parse(bits)
+                }
+            );
             let p = Policy {
+                tab_limit: 1 + bits % MAX_TABS,
                 ad_percent: bits % 101,
                 ..Policy::parse(bits)
             };
+            assert_eq!(unpack(pack(p)), p);
             p.save(&folder).unwrap();
             assert_eq!(Policy::load(&folder).unwrap(), p);
         }
-        for bad in [&[][..], &[1], &[1, 32], &[2, 0], &[2, 0, 101], &[1, 0, 0]] {
+        for bad in [
+            &[][..],
+            &[1],
+            &[1, 32],
+            &[2, 0],
+            &[2, 0, 101],
+            &[1, 0, 0],
+            &[3, 0, 15, 0],
+            &[3, 0, 15, 13],
+            &[3, 0, 101, 1],
+            &[3, 0, 1],
+        ] {
             fs::write(folder.join("privacy.dat"), bad).unwrap();
             assert_eq!(
                 Policy::load(&folder).unwrap_err().kind(),

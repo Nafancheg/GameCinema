@@ -68,6 +68,7 @@ def release_start(folder, log):
     versions = {
         "46c900c357ffe5d1523385eac5e61e3f7daa06c5a63369010f6c357d369ea388": "0.4.1",
         "08b5798d6c6548f118c224ac7404263d1d032ab7614575adeb46b74ef1ab6935": "0.4.2",
+        "358dff51b5ac033b743af402cfefd02fcffbd24be0b5c9203035b2b1988272e5": "0.4.3",
     }
     version = versions.get(hashlib.sha256(binary.read_bytes()).hexdigest())
     if not version:
